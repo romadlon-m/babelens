@@ -392,11 +392,71 @@ function applyPreset() {
 // above. Every filter control (date "Terapkan", region dropdown, PDRB-only
 // checkbox, period preset) triggers this same function; there is no more
 // separate client-side re-filter step.
+// Stale-while-revalidate (2026-12-07): hasil terakhir per kombinasi filter
+// disimpan di localStorage dan langsung ditampilkan, lalu data segar diambil di
+// latar belakang dan menimpanya. Kunjungan ulang / filter yang pernah dipakai
+// jadi instan walau server lambat. Cache hanya berisi agregat publik (sama
+// dengan yang dilihat pengunjung belum-login), jadi aman disimpan.
+const SUMMARY_CACHE_PREFIX = 'babelens_dash_v1:';
+const SUMMARY_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const SUMMARY_CACHE_MAX_KEYS = 30;
+
+function readSummaryCache(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const rec = JSON.parse(raw);
+    if (rec && rec.d && Date.now() - rec.t < SUMMARY_CACHE_MAX_AGE_MS) return rec.d;
+    localStorage.removeItem(key);
+  } catch (e) { /* storage tidak tersedia / rusak: abaikan, anggap tanpa cache */ }
+  return null;
+}
+
+function writeSummaryCache(key, data) {
+  try {
+    localStorage.setItem(key, JSON.stringify({ t: Date.now(), d: data }));
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(SUMMARY_CACHE_PREFIX)) {
+        let t = 0;
+        try { t = JSON.parse(localStorage.getItem(k)).t || 0; } catch (e) {}
+        keys.push([k, t]);
+      }
+    }
+    if (keys.length > SUMMARY_CACHE_MAX_KEYS) {
+      keys.sort((a, b) => a[1] - b[1]);
+      keys.slice(0, keys.length - SUMMARY_CACHE_MAX_KEYS).forEach(([k]) => localStorage.removeItem(k));
+    }
+  } catch (e) { /* quota penuh / mode privat: lewati */ }
+}
+
+function renderDashboardAll(data, region) {
+  summary = data;
+  updateWilayahVisibility(region);
+  renderStats(data, region);
+  renderTren(data);
+  renderLapus(data);
+  renderPengeluaran(data);
+  renderWilayah(data);
+  renderStatus(data);
+}
+
+// Nomor permintaan: respons yang datang terlambat (filter sudah diganti lagi)
+// dibuang supaya tidak menimpa tampilan yang lebih baru.
+let loadSeq = 0;
+
 async function loadDashboard() {
   const dateFrom = document.getElementById('dash_from').value;
   const dateTo   = document.getElementById('dash_to').value;
   const region   = document.getElementById('dash_region').value;
   const pdrbOnly = document.getElementById('dash_pdrb_only').checked;
+
+  const seq = ++loadSeq;
+  const cacheKey = `${SUMMARY_CACHE_PREFIX}${dateFrom}|${dateTo}|${region}|${pdrbOnly}`;
+
+  const cached = readSummaryCache(cacheKey);
+  if (cached) renderDashboardAll(cached, region);
 
   const { data, error } = await db.rpc('dashboard_summary', {
     p_date_from: dateFrom || null,
@@ -404,17 +464,11 @@ async function loadDashboard() {
     p_region:    region   || null,
     p_pdrb_only: pdrbOnly
   });
+  if (seq !== loadSeq) return;
   if (error || !data) return;
 
-  summary = data;
-
-  updateWilayahVisibility(region);
-  renderStats(summary, region);
-  renderTren(summary);
-  renderLapus(summary);
-  renderPengeluaran(summary);
-  renderWilayah(summary);
-  renderStatus(summary);
+  writeSummaryCache(cacheKey, data);
+  renderDashboardAll(data, region);
 }
 
 // Kept as an alias so existing "change" listeners (region, PDRB-only) don't
