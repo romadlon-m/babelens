@@ -13,6 +13,13 @@
   <link rel="stylesheet" href="style.css?v=20261010e">
   <style>
     /* ── Running text ticker ───────────────────────────── */
+    .dash-status { margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; font-size: 13px; display: flex; align-items: center; gap: 12px; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .dash-status:not([hidden]) { display: flex; }
+    .dash-status[hidden] { display: none; }
+    .dash-status.is-error { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+    .dash-status.is-loading { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; }
+    .dash-status-btn { margin-left: auto; padding: 4px 12px; border-radius: 6px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+    .dash-status.is-loading .dash-status-btn { display: none; }
     .running-text-bar {
       display: flex;
       align-items: center;
@@ -219,6 +226,12 @@
     <!-- MAIN -->
     <main class="main-content">
 
+      <div id="dash-status" class="dash-status" role="status" hidden>
+        <span id="dash-status-text"></span>
+        <button type="button" id="dash-status-retry" class="dash-status-btn">Coba lagi</button>
+      </div>
+
+
       <!-- TITLE + STAT CARDS ROW -->
       <div class="dash-header-row">
         <h2 class="dash-title">Dashboard</h2>
@@ -357,7 +370,7 @@
   </div>
 
   <script src="sidebar.js?v=20261009"></script>
-  <script src="dashboard.js?v=20261207a"></script>
+  <script src="dashboard.js?v=20261207b"></script>
   <script src="dialog.js?v=20260925"></script>
   <script src="onboarding-tour.js?v=20260930"></script>
   <script>

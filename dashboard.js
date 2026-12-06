@@ -248,6 +248,7 @@ window.onload = async () => {
   document.getElementById('dash_region').addEventListener('change', applyFiltersAndRender);
   document.getElementById('dash_pdrb_only').addEventListener('change', applyFiltersAndRender);
   document.getElementById('dash_preset').addEventListener('change', applyPreset);
+  document.getElementById('dash-status-retry').addEventListener('click', loadDashboard);
 
   buildPresetOptions();
   loadRunningText();
@@ -458,17 +459,58 @@ async function loadDashboard() {
   const cached = readSummaryCache(cacheKey);
   if (cached) renderDashboardAll(cached, region);
 
-  const { data, error } = await db.rpc('dashboard_summary', {
+  const params = {
     p_date_from: dateFrom || null,
     p_date_to:   dateTo   || null,
     p_region:    region   || null,
     p_pdrb_only: pdrbOnly
-  });
-  if (seq !== loadSeq) return;
-  if (error || !data) return;
+  };
 
+  // Retry otomatis (2026-12-07): kegagalan sesaat (timeout anon 3 dtk, jaringan)
+  // tidak lagi membuat dashboard kosong tanpa pesan.
+  const RETRY_DELAYS_MS = [1000, 2500];
+  let data = null;
+  let failed = false;
+  if (!cached) setDashStatus('loading', 'Memuat data dashboard…');
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    let res;
+    try {
+      res = await db.rpc('dashboard_summary', params);
+    } catch (e) {
+      res = { data: null, error: e };
+    }
+    if (seq !== loadSeq) return;
+    if (!res.error && res.data) { data = res.data; break; }
+    console.warn('[dashboard] RPC gagal (percobaan ' + (attempt + 1) + ')', res.error);
+    if (attempt < RETRY_DELAYS_MS.length) {
+      if (!cached) setDashStatus('loading', 'Memuat data dashboard… (mencoba lagi)');
+      await new Promise(r => setTimeout(r, RETRY_DELAYS_MS[attempt]));
+      if (seq !== loadSeq) return;
+    } else {
+      failed = true;
+    }
+  }
+
+  if (failed) {
+    setDashStatus('error', cached
+      ? 'Tidak bisa memperbarui data. Yang tampil adalah data tersimpan dari kunjungan sebelumnya.'
+      : 'Data dashboard gagal dimuat. Periksa koneksi lalu coba lagi.');
+    return;
+  }
+
+  setDashStatus(null);
   writeSummaryCache(cacheKey, data);
   renderDashboardAll(data, region);
+}
+
+// Banner status di atas dashboard: 'loading' | 'error' | null (sembunyikan).
+function setDashStatus(kind, text) {
+  const box = document.getElementById('dash-status');
+  if (!box) return;
+  if (!kind) { box.hidden = true; return; }
+  box.className = 'dash-status ' + (kind === 'error' ? 'is-error' : 'is-loading');
+  document.getElementById('dash-status-text').textContent = text;
+  box.hidden = false;
 }
 
 // Kept as an alias so existing "change" listeners (region, PDRB-only) don't
