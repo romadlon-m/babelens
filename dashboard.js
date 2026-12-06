@@ -260,6 +260,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ====================================
 // RUNNING TEXT
 // ====================================
+function escHtml(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 async function loadRunningText() {
   const today = new Date();
   const yesterday = new Date(today);
@@ -271,23 +275,38 @@ async function loadRunningText() {
     'ekonomi', 'pariwisata', 'inflasi', 'umkm', 'tambang', 'perikanan'
   ];
 
-  // Prioritas 1: artikel PDRB relevan (hari ini & kemarin)
-  let { data } = await db.from('news')
-    .select('title, url')
-    .gte('publication_datetime', yesterdayStr)
-    .or('lu_relevan.eq.Ya,pengeluaran_relevan.eq.Ya')
-    .order('publication_datetime', { ascending: false })
-    .limit(10);
+  // Cache 5 menit di sessionStorage (2026-12-07): navigasi balik ke Beranda tidak
+  // mengulang 2 query. Kedua query dijalankan paralel (dulu berurutan);
+  // prioritas 1 dipakai bila ada isinya, kalau tidak jatuh ke keyword.
+  const TICKER_KEY = 'babelens_ticker_v1:' + yesterdayStr;
+  let data = null;
+  try {
+    const rec = JSON.parse(sessionStorage.getItem(TICKER_KEY) || 'null');
+    if (rec && Date.now() - rec.t < 5 * 60 * 1000) data = rec.d;
+  } catch (e) {}
 
-  // Fallback: filter keyword strategis pada judul
-  if (!data || data.length === 0) {
+  if (!data) {
     const kwFilter = KEYWORDS.map(k => `title.ilike.%${k}%`).join(',');
-    ({ data } = await db.from('news')
-      .select('title, url')
-      .gte('publication_datetime', yesterdayStr)
-      .or(kwFilter)
-      .order('publication_datetime', { ascending: false })
-      .limit(10));
+    const [prio, kw] = await Promise.all([
+      // Prioritas 1: artikel PDRB relevan (hari ini & kemarin)
+      db.from('news')
+        .select('title, url')
+        .gte('publication_datetime', yesterdayStr)
+        .or('lu_relevan.eq.Ya,pengeluaran_relevan.eq.Ya')
+        .order('publication_datetime', { ascending: false })
+        .limit(10),
+      // Fallback: filter keyword strategis pada judul
+      db.from('news')
+        .select('title, url')
+        .gte('publication_datetime', yesterdayStr)
+        .or(kwFilter)
+        .order('publication_datetime', { ascending: false })
+        .limit(10)
+    ]);
+    data = (prio.data && prio.data.length) ? prio.data : (kw.data || []);
+    if (!prio.error && !kw.error) {
+      try { sessionStorage.setItem(TICKER_KEY, JSON.stringify({ t: Date.now(), d: data })); } catch (e) {}
+    }
   }
 
   const bar   = document.getElementById('running-text-bar');
@@ -300,7 +319,7 @@ async function loadRunningText() {
 
   const sep      = '<span class="running-text-sep">·</span>';
   const itemsHtml = data
-    .map(item => `<a class="running-text-item" href="${item.url}" target="_blank" rel="noopener">${item.title}</a>`)
+    .map(item => `<a class="running-text-item" href="${escHtml(item.url)}" target="_blank" rel="noopener">${escHtml(item.title)}</a>`)
     .join(sep);
 
   // Duplikat untuk seamless loop (animasi geser -50%)

@@ -59,23 +59,38 @@ async function signIn(nipLama, password) {
 }
 
 async function signOut() {
+  _profileMemo = null;
   await window.db.auth.signOut();
   window.location.replace('index.html');
 }
 
+// Memoized per page load, keyed by user id (2026-12-07): the header widget
+// (sidebar.js) and the onboarding check (onboarding-tour.js) both call this on
+// the same page, which used to issue the same `profiles` query twice. Cleared on
+// failure (so a retry can succeed), on logout, and after markOnboardingSeen().
+let _profileMemo = null;
+
 async function getCurrentProfile() {
   const { data: { session } } = await window.db.auth.getSession();
-  if (!session) return null;
-  const { data, error } = await window.db
-    .from('profiles')
-    .select('id, nip_lama, nama, must_change_password, is_admin, is_labeler, has_seen_onboarding')
-    .eq('id', session.user.id)
-    .single();
-  console.log('[getCurrentProfile]', { data, error });
-  return data;
+  if (!session) { _profileMemo = null; return null; }
+  if (_profileMemo && _profileMemo.id === session.user.id) return _profileMemo.promise;
+
+  const promise = (async () => {
+    const { data, error } = await window.db
+      .from('profiles')
+      .select('id, nip_lama, nama, must_change_password, is_admin, is_labeler, has_seen_onboarding')
+      .eq('id', session.user.id)
+      .single();
+    console.log('[getCurrentProfile]', { data, error });
+    if (error || !data) _profileMemo = null;
+    return data;
+  })();
+  _profileMemo = { id: session.user.id, promise };
+  return promise;
 }
 
 async function markOnboardingSeen(userId) {
+  _profileMemo = null;
   const { error } = await window.db
     .from('profiles')
     .update({ has_seen_onboarding: true })
