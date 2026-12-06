@@ -4,11 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Babelens - Panduan</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://cyqqohycenkoludiefgq.supabase.co" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="auth.js?v=20261207"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+  <script defer src="auth.js?v=20261207"></script>
   <link rel="stylesheet" href="style.css?v=20261010e">
   <style>
     /* ── Guide-specific overrides ────────────── */
@@ -303,9 +305,9 @@
 
   </div><!-- /.app-body -->
 
-  <script src="sidebar.js?v=20261009"></script>
-  <script src="dialog.js?v=20260925"></script>
-  <script src="onboarding-tour.js?v=20260930"></script>
+  <script defer src="sidebar.js?v=20261009"></script>
+  <script defer src="dialog.js?v=20260925"></script>
+  <script defer src="onboarding-tour.js?v=20260930"></script>
   <script>
     function showGuideTab(tab) {
       document.getElementById('guide-tab-ringkasan').hidden = tab !== 'ringkasan';
@@ -313,7 +315,10 @@
       document.getElementById('guide-tabbtn-ringkasan').classList.toggle('active', tab === 'ringkasan');
       document.getElementById('guide-tabbtn-pedoman').classList.toggle('active', tab === 'pedoman');
     }
-    requireAuth().then(r => { if (r) document.body.style.visibility = 'visible'; });
+    // Script lain `defer`: requireAuth baru ada setelah DOMContentLoaded.
+    document.addEventListener('DOMContentLoaded', () => {
+      requireAuth().then(r => { if (r) document.body.style.visibility = 'visible'; });
+    });
   </script>
 </body>
 </html>

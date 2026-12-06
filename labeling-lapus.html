@@ -4,11 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Babelens - Labeling Lapangan Usaha</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://cyqqohycenkoludiefgq.supabase.co" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="auth.js?v=20261207"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+  <script defer src="auth.js?v=20261207"></script>
   <link rel="stylesheet" href="style.css?v=20261010e">
 </head>
 <body class="labeling-page labeling-page-lapus" style="visibility:hidden;">
@@ -80,10 +82,12 @@
     </main>
   </div><!-- /.app-body -->
 
-  <script src="sidebar.js?v=20261009"></script>
-  <script src="labeling-common.js?v=20261007b"></script>
-  <script src="labeling-lapus.js?v=20260920a"></script>
+  <script defer src="sidebar.js?v=20261009"></script>
+  <script defer src="labeling-common.js?v=20261007b"></script>
+  <script defer src="labeling-lapus.js?v=20260920a"></script>
   <script>
+    // Script lain `defer`: requireAuth & co. baru ada setelah DOMContentLoaded.
+    document.addEventListener('DOMContentLoaded', () => {
     requireAuth().then(r => {
       if (!r) return;
       if (!r.profile?.is_labeler && !r.profile?.is_admin) {
@@ -92,6 +96,7 @@
       }
       document.body.style.visibility = 'visible';
       initLabelingPage({ jenis: 'lapus', parseLine: parseLapusLine });
+    });
     });
   </script>
 </body>
