@@ -1056,7 +1056,8 @@ date_to.addEventListener("change", function () {
 // ====================================
 // MUAT PERTAMA KALI
 // ====================================
-window.onload = async () => {
+// DOMContentLoaded (bukan window.onload): jangan menunggu font/gambar sebelum mencari.
+document.addEventListener('DOMContentLoaded', async () => {
 
   const { data } = await db.from('news')
     .select('publication_datetime')
@@ -1110,7 +1111,7 @@ window.onload = async () => {
   });
 
   search(1);
-};
+});
 
 
 // ====================================
