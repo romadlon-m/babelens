@@ -240,7 +240,9 @@ const fmt = n => n.toLocaleString('id-ID');
 // ====================================
 // INIT
 // ====================================
-window.onload = async () => {
+// DOMContentLoaded (bukan window.onload): jangan menunggu font/gambar sebelum meminta data.
+// Script `defer` sudah jalan semua sebelum event ini.
+document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('dash_from').value = `${new Date().getFullYear()}-01-01`;
   document.getElementById('dash_from').min   = DATASET_START;
   document.getElementById('dash_to').value   = todayStr();
@@ -253,7 +255,7 @@ window.onload = async () => {
   buildPresetOptions();
   loadRunningText();
   loadDashboard();
-};
+});
 
 // ====================================
 // RUNNING TEXT
