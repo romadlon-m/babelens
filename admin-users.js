@@ -1204,11 +1204,16 @@ async function loadUsageStats() {
     if (seq !== usageState.reqSeq) return; // respons usang (filter diganti saat memuat)
     usageState.data = data;
     usageState.params = params;
-    const notFinal = params.p_to >= usageYmd(new Date());
+    const todayStr = usageYmd(new Date());
+    const notFinal = params.p_from <= todayStr && params.p_to >= todayStr;
     status.textContent = notFinal
-      ? 'Periode ini belum berakhir, angka belum final.'
+      ? 'Mencakup hari ini: periode berjalan, angka belum final.'
       : '';
+    document.getElementById('usage-asof').textContent = 'Data per ' +
+      new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }) + ' WIB';
     renderUsage();
+    populateUsageLogUsers();
+    loadUsageLog(1);
   } catch (err) {
     if (seq !== usageState.reqSeq) return;
     status.textContent = 'Gagal memuat data: ' + (err.message || err);
@@ -1221,9 +1226,13 @@ function usagePeriodLabel(period, group) {
     return new Date(period + '-01T12:00:00').toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
   }
   if (group === 'week') {
-    const start = new Date(period + 'T12:00:00');
-    const end = new Date(start); end.setDate(end.getDate() + 6);
-    return `${formatReportDate(start.toISOString())} – ${formatReportDate(end.toISOString())}`;
+    // Dipotong ke rentang yang dipilih, supaya minggu pertama/terakhir yang
+    // sebagian di luar rentang tidak tampak mencakup hari yang tidak dihitung.
+    const p = usageState.params || {};
+    let startKey = period, endKey = usageAddDays(period, 6);
+    if (p.p_from && startKey < p.p_from) startKey = p.p_from;
+    if (p.p_to && endKey > p.p_to) endKey = p.p_to;
+    return `${formatReportDate(startKey + 'T12:00:00')} – ${formatReportDate(endKey + 'T12:00:00')}`;
   }
   return formatReportDate(period + 'T12:00:00');
 }
@@ -1245,10 +1254,11 @@ function renderUsageTrend() {
   const el = document.getElementById('usage-trend-chart');
   const trend = (usageState.data && usageState.data.trend) || [];
   const year = trend.length ? trend[0].bulan.slice(0, 4) : '';
-  document.getElementById('usage-trend-year').textContent = year;
+  document.getElementById('usage-trend-year').textContent = year + (trend.some(t => t.bulan === usageYmd(new Date()).slice(0, 7)) ? ' · batang putus-putus = bulan berjalan (belum final)' : '');
   if (!window.echarts) { el.textContent = 'Grafik tidak dapat dimuat.'; return; }
   const chart = echarts.getInstanceByDom(el) || echarts.init(el);
-  const bulan = trend.map(t => new Date(t.bulan + '-01T12:00:00').toLocaleDateString('id-ID', { month: 'short' }));
+  const nowKey = usageYmd(new Date()).slice(0, 7);
+  const bulan = trend.map(t => new Date(t.bulan + '-01T12:00:00').toLocaleDateString('id-ID', { month: 'short' }) + (t.bulan === nowKey ? '\n(berjalan)' : ''));
   chart.setOption({
     tooltip: { trigger: 'axis' },
     legend: { data: ['Pemanfaatan', 'Pengguna'] },
@@ -1259,7 +1269,10 @@ function renderUsageTrend() {
       { type: 'value', name: 'Pengguna', minInterval: 1, splitLine: { show: false } }
     ],
     series: [
-      { name: 'Pemanfaatan', type: 'bar', data: trend.map(t => t.pemanfaatan), itemStyle: { color: '#2563eb' } },
+      { name: 'Pemanfaatan', type: 'bar', itemStyle: { color: '#2563eb' },
+        data: trend.map(t => t.bulan === nowKey
+          ? { value: t.pemanfaatan, itemStyle: { color: '#bfdbfe', borderColor: '#2563eb', borderType: 'dashed', borderWidth: 1.5 } }
+          : t.pemanfaatan) },
       { name: 'Pengguna', type: 'line', yAxisIndex: 1, data: trend.map(t => t.pengguna), itemStyle: { color: '#f59e0b' } }
     ]
   }, true);
@@ -1282,13 +1295,61 @@ function onUsageSortClick(which, col) {
   if (which === 'period') renderUsagePeriods(); else renderUsageUsers();
 }
 
+function usageAddDays(ymd, n) {
+  const d = new Date(ymd + 'T12:00:00');
+  d.setDate(d.getDate() + n);
+  return usageYmd(d);
+}
+
+function usageMondayOf(ymd) {
+  const d = new Date(ymd + 'T12:00:00');
+  const dow = (d.getDay() + 6) % 7; // Senin = 0
+  d.setDate(d.getDate() - dow);
+  return usageYmd(d);
+}
+
+// Semua periode pada rentang (termasuk yang kosong = 0), sampai hari ini saja,
+// ditandai `berjalan` bila periode itu memuat hari ini (belum final).
+function usageBuildPeriods() {
+  const d = usageState.data, p = usageState.params;
+  if (!d || !p) return [];
+  const today = usageYmd(new Date());
+  const byKey = {};
+  (d.periods || []).forEach(r => { byKey[r.period] = r; });
+  const keys = [];
+  if (p.p_group === 'total') {
+    keys.push('total');
+  } else if (p.p_group === 'day') {
+    for (let k = p.p_from; k <= p.p_to && k <= today; k = usageAddDays(k, 1)) keys.push(k);
+  } else if (p.p_group === 'week') {
+    for (let k = usageMondayOf(p.p_from); k <= p.p_to && k <= today; k = usageAddDays(k, 7)) keys.push(k);
+  } else {
+    const end = p.p_to.slice(0, 7);
+    for (let y = +p.p_from.slice(0, 4), m = +p.p_from.slice(5, 7); ; ) {
+      const k = `${y}-${String(m).padStart(2, '0')}`;
+      if (k > end || k > today.slice(0, 7)) break;
+      keys.push(k);
+      if (++m > 12) { m = 1; y++; }
+    }
+  }
+  return keys.map(k => {
+    const r = byKey[k] || { period: k, pengguna: 0, pemanfaatan: 0, pencarian: 0, unduh: 0, artikel: 0 };
+    let berjalan = false;
+    if (p.p_group === 'total') berjalan = p.p_from <= today && p.p_to >= today;
+    else if (p.p_group === 'day') berjalan = k === today;
+    else if (p.p_group === 'week') berjalan = today >= k && today <= usageAddDays(k, 6);
+    else berjalan = k === today.slice(0, 7);
+    return { ...r, period: k, berjalan };
+  });
+}
+
 function renderUsagePeriods() {
   const tbody = document.getElementById('usage-period-tbody');
-  const rows = usageSortRows((usageState.data && usageState.data.periods) || [], usageState.periodSort);
+  const rows = usageSortRows(usageBuildPeriods(), usageState.periodSort);
   const group = usageState.params ? usageState.params.p_group : 'day';
   tbody.innerHTML = rows.length
-    ? rows.map(r => `<tr>
-        <td>${escapeHtml(usagePeriodLabel(r.period, group))}</td>
+    ? rows.map(r => `<tr class="${r.berjalan ? 'usage-row--now' : ''}">
+        <td>${escapeHtml(usagePeriodLabel(r.period, group))}${r.berjalan ? '<span class="usage-now-badge">berjalan</span>' : ''}</td>
         <td>${fmtNum(r.pengguna)}</td><td><strong>${fmtNum(r.pemanfaatan)}</strong></td>
         <td>${fmtNum(r.pencarian)}</td><td>${fmtNum(r.unduh)}</td><td>${fmtNum(r.artikel)}</td>
       </tr>`).join('')
@@ -1304,7 +1365,7 @@ function renderUsageUsers() {
   rows = usageSortRows(rows, usageState.userSort);
   tbody.innerHTML = rows.length
     ? rows.map(u => `<tr>
-        <td>${escapeHtml(u.nama)}${u.is_admin ? ' <span class="badge badge-gray">Admin</span>' : ''}</td>
+        <td><span class="usage-user-link" title="Lihat log aktivitas pengguna ini" onclick="filterUsageLogByUser('${escapeHtml(String(u.user_id))}')">${escapeHtml(u.nama)}</span>${u.is_admin ? ' <span class="badge badge-gray">Admin</span>' : ''}</td>
         <td>${escapeHtml(String(u.nip || '-'))}</td>
         <td>${fmtNum(u.pencarian)}</td><td>${fmtNum(u.unduh)}</td><td>${fmtNum(u.artikel)}</td>
         <td><strong>${fmtNum(u.pemanfaatan)}</strong></td>
@@ -1334,8 +1395,9 @@ function exportUsageToExcel() {
     { Keterangan: 'Buka Artikel', Nilai: d.summary.artikel },
     { Keterangan: 'Definisi', Nilai: 'Pengguna = akun login unik dengan aktivitas. Pemanfaatan = pencarian + unduh Excel + buka artikel. Tidak termasuk login dan kunjungan Beranda. Waktu WIB.' }
   ];
-  const periode = (d.periods || []).map(r => ({
+  const periode = usageBuildPeriods().map(r => ({
     'Periode': usagePeriodLabel(r.period, p.p_group),
+    'Status': r.berjalan ? 'Berjalan (belum final)' : 'Final',
     'Pengguna': r.pengguna, 'Pemanfaatan': r.pemanfaatan,
     'Pencarian': r.pencarian, 'Unduh Excel': r.unduh, 'Buka Artikel': r.artikel
   }));
@@ -1352,4 +1414,162 @@ function exportUsageToExcel() {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pengguna), 'Per Pengguna');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tren), 'Tren Bulanan');
   XLSX.writeFile(wb, `Statistik-Penggunaan-Babelens_${p.p_from}_${p.p_to}.xlsx`);
+}
+
+
+// ---------- Log aktivitas (detail event mentah) ----------
+const usageLog = { page: 1, pageSize: 50, total: 0, seq: 0, timer: null, loading: false };
+
+const USAGE_JENIS_LABEL = {
+  search: 'Pencarian', export_excel: 'Unduh Excel', article_expand: 'Buka artikel',
+  login: 'Login', session_resume: 'Buka aplikasi'
+};
+
+function populateUsageLogUsers() {
+  const sel = document.getElementById('usage-log-user');
+  const keep = sel.value;
+  const users = ((usageState.data && usageState.data.users) || [])
+    .map(u => ({ id: u.user_id, nama: u.nama || '(tanpa nama)' }))
+    .sort((a, b) => a.nama.localeCompare(b.nama, 'id', { sensitivity: 'base' }));
+  sel.innerHTML = '<option value="">Semua pengguna</option>' +
+    users.map(u => `<option value="${escapeHtml(String(u.id))}">${escapeHtml(u.nama)}</option>`).join('');
+  if (keep && users.some(u => String(u.id) === keep)) sel.value = keep;
+}
+
+function filterUsageLogByUser(userId) {
+  document.getElementById('usage-log-user').value = userId;
+  loadUsageLog(1);
+  document.getElementById('usage-log-table').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function onUsageLogSearchInput() {
+  clearTimeout(usageLog.timer);
+  usageLog.timer = setTimeout(() => loadUsageLog(1), 350);
+}
+
+function usageLogParams(page, pageSize) {
+  const base = usageParams();
+  return {
+    p_from: base.p_from, p_to: base.p_to, p_role: base.p_role,
+    p_jenis: document.getElementById('usage-log-jenis').value,
+    p_user_id: document.getElementById('usage-log-user').value || null,
+    p_q: document.getElementById('usage-log-q').value.trim() || null,
+    p_page: page, p_page_size: pageSize
+  };
+}
+
+async function loadUsageLog(page) {
+  const tbody = document.getElementById('usage-log-tbody');
+  const seq = ++usageLog.seq;
+  usageLog.page = page;
+  tbody.innerHTML = '<tr><td colspan="4">Memuat data...</td></tr>';
+  try {
+    const { data, error } = await window.db.rpc('admin_usage_log', usageLogParams(page, usageLog.pageSize));
+    if (error) throw error;
+    if (seq !== usageLog.seq) return;
+    usageLog.total = data.total || 0;
+    renderUsageLog(data.rows || []);
+  } catch (err) {
+    if (seq !== usageLog.seq) return;
+    tbody.innerHTML = `<tr><td colspan="4">Gagal memuat log: ${escapeHtml(err.message || String(err))}</td></tr>`;
+  }
+}
+
+function usageFmtDateTime(iso) {
+  const d = new Date(iso);
+  const tgl = d.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric' });
+  // en-GB agar jam memakai titik dua (id-ID memakai titik: 17.11.31)
+  const jam = d.toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return `${tgl}, ${jam}`;
+}
+
+// Ringkasan teks (tanpa HTML) isi payload per jenis event.
+function usageDetailText(ev) {
+  const pl = ev.payload || {};
+  if (ev.event_type === 'search') return usageSearchSummary(pl);
+  if (ev.event_type === 'export_excel') {
+    const f = usageSearchSummary(pl.filters || {});
+    return `${fmtNum(pl.row_count)} baris diunduh · ${f}`;
+  }
+  if (ev.event_type === 'article_expand') return pl.url || '-';
+  if (ev.event_type === 'login') return pl.method === 'google' ? 'Masuk dengan Google' : 'Masuk dengan NIP dan kata sandi';
+  if (ev.event_type === 'session_resume') return 'Membuka aplikasi (sesi baru)';
+  return JSON.stringify(pl);
+}
+
+function usageSearchSummary(f) {
+  const parts = [];
+  if (f.keyword) parts.push(`Kata kunci: "${f.keyword}"`);
+  if (f.region) parts.push(`Wilayah: ${f.region}`);
+  if (f.lapus) parts.push(`Lapus: ${f.lapus}`);
+  if (f.pengeluaran) parts.push(`Pengeluaran: ${f.pengeluaran}`);
+  if (f.indikator_bps) parts.push(`Indikator: ${f.indikator_bps}`);
+  if (f.pdrb_relevan) parts.push('PDRB relevan saja');
+  const et = f.event_time || '';
+  if (et && et !== 'Sudah Terjadi,Sedang Terjadi,Akan Terjadi') parts.push(`Status: ${et}`);
+  if (f.date_from || f.date_to) parts.push(`Tanggal: ${f.date_from || '…'} s.d. ${f.date_to || '…'}`);
+  return parts.length ? parts.join(' · ') : 'Tanpa filter';
+}
+
+function renderUsageLog(rows) {
+  const tbody = document.getElementById('usage-log-tbody');
+  tbody.innerHTML = rows.length
+    ? rows.map(ev => {
+        const isUrl = ev.event_type === 'article_expand' && /^https?:\/\//i.test((ev.payload || {}).url || '');
+        const text = usageDetailText(ev);
+        const detail = isUrl
+          ? `<a href="${escapeHtml(text)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`
+          : escapeHtml(text);
+        return `<tr>
+          <td>${escapeHtml(usageFmtDateTime(ev.created_at))}</td>
+          <td>${escapeHtml(ev.nama || '(tanpa nama)')}${ev.is_admin ? ' <span class="badge badge-gray">Admin</span>' : ''}</td>
+          <td>${escapeHtml(USAGE_JENIS_LABEL[ev.event_type] || ev.event_type)}</td>
+          <td class="usage-log-detail">${detail}</td>
+        </tr>`;
+      }).join('')
+    : '<tr><td colspan="4">Tidak ada aktivitas yang cocok.</td></tr>';
+  const pages = Math.max(1, Math.ceil(usageLog.total / usageLog.pageSize));
+  document.getElementById('usage-log-total').textContent = `(${fmtNum(usageLog.total)} event)`;
+  document.getElementById('usage-log-pageinfo').textContent = `Halaman ${usageLog.page} dari ${pages}`;
+  document.getElementById('usage-log-prev').disabled = usageLog.page <= 1;
+  document.getElementById('usage-log-next').disabled = usageLog.page >= pages;
+}
+
+function changeUsageLogPage(delta) {
+  const pages = Math.max(1, Math.ceil(usageLog.total / usageLog.pageSize));
+  const next = Math.min(pages, Math.max(1, usageLog.page + delta));
+  if (next !== usageLog.page) loadUsageLog(next);
+}
+
+async function exportUsageLogToExcel() {
+  const btn = document.getElementById('usage-log-export-btn');
+  const original = btn.textContent;
+  btn.disabled = true;
+  try {
+    const all = [];
+    const MAX_ROWS = 20000;
+    for (let page = 1; all.length < MAX_ROWS; page++) {
+      const { data, error } = await window.db.rpc('admin_usage_log', usageLogParams(page, 500));
+      if (error) throw error;
+      all.push(...(data.rows || []));
+      btn.textContent = `⬇️ Memuat (${fmtNum(all.length)}/${fmtNum(data.total)})...`;
+      if (all.length >= data.total || !(data.rows || []).length) break;
+    }
+    if (!all.length) { alert('Tidak ada data untuk diekspor.'); return; }
+    const out = all.map(ev => ({
+      'Waktu (WIB)': usageFmtDateTime(ev.created_at),
+      'Nama': ev.nama || '-', 'NIP': ev.nip || '-', 'Admin': ev.is_admin ? 'Ya' : 'Tidak',
+      'Jenis': USAGE_JENIS_LABEL[ev.event_type] || ev.event_type,
+      'Detail': usageDetailText(ev)
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(out), 'Log Aktivitas');
+    const base = usageParams();
+    XLSX.writeFile(wb, `Log-Aktivitas-Babelens_${base.p_from}_${base.p_to}.xlsx`);
+  } catch (err) {
+    alert('Gagal mengunduh log: ' + (err.message || err));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
 }

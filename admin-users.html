@@ -26,6 +26,15 @@
     .usage-h-row input { padding:6px 10px; border:1px solid var(--border,#cbd5e1); border-radius:6px; min-width:220px; }
     .usage-note { font-size:12px; color:#64748b; margin:10px 0; }
     #admin-usage-view .admin-table-wrapper { max-height:360px; margin-top:8px; }
+    .usage-status-row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:10px 0 0; }
+    .usage-status-row .usage-note { margin:0; }
+    .usage-row--now td { background:#eff6ff; }
+    .usage-now-badge { display:inline-block; margin-left:6px; padding:1px 8px; border-radius:999px; background:#dbeafe; color:#1d4ed8; font-size:11px; font-weight:600; }
+    .usage-status-row .secondary-btn, .usage-pager .secondary-btn { width:auto; flex:0 0 auto; padding:6px 14px; }
+    .usage-pager { display:flex; align-items:center; justify-content:center; gap:12px; margin:10px 0; }
+    .admin-table td.usage-log-detail { white-space:normal; max-width:560px; word-break:break-word; }
+    .usage-user-link { cursor:pointer; color:#1d4ed8; }
+    .usage-user-link:hover { text-decoration:underline; }
   </style>
 </head>
 <body class="admin-page" style="visibility:hidden;">
@@ -269,8 +278,8 @@
           <div class="filter-group">
             <label for="usage-range">Rentang</label>
             <select id="usage-range" onchange="onUsageRangeChange()">
-              <option value="last_month" selected>Bulan lalu</option>
-              <option value="this_month">Bulan ini</option>
+              <option value="this_month" selected>Bulan ini (berjalan)</option>
+              <option value="last_month">Bulan lalu (untuk laporan)</option>
               <option value="7d">7 hari terakhir</option>
               <option value="30d">30 hari terakhir</option>
               <option value="custom">Kustom</option>
@@ -296,7 +305,7 @@
           <div class="filter-group">
             <label for="usage-mode">Cara hitung pencarian</label>
             <select id="usage-mode" onchange="loadUsageStats()">
-              <option value="all" selected>Semua pencarian (resmi)</option>
+              <option value="all" selected>Semua (resmi)</option>
               <option value="5m">Jeda &gt; 5 menit</option>
               <option value="30m">Jeda &gt; 30 menit</option>
             </select>
@@ -320,7 +329,11 @@
           </div>
         </div>
 
-        <div id="usage-status" class="usage-note"></div>
+        <div class="usage-status-row">
+          <button class="secondary-btn" id="usage-refresh-btn" onclick="loadUsageStats()">🔄 Muat ulang</button>
+          <span id="usage-asof" class="usage-note"></span>
+          <span id="usage-status" class="usage-note"></span>
+        </div>
 
         <div class="usage-cards">
           <div class="usage-card"><div class="usage-card-label">Jumlah Pengguna</div><div class="usage-card-value" id="usage-pengguna">-</div></div>
@@ -374,10 +387,48 @@
           </table>
         </div>
 
+        <div class="usage-h-row">
+          <h3 class="usage-h">Log aktivitas <span class="usage-note" id="usage-log-total"></span></h3>
+          <button class="primary-btn" id="usage-log-export-btn" onclick="exportUsageLogToExcel()">⬇️ Unduh Log</button>
+        </div>
+        <div class="admin-detail-filters">
+          <div class="filter-group">
+            <label for="usage-log-jenis">Jenis</label>
+            <select id="usage-log-jenis" onchange="loadUsageLog(1)">
+              <option value="all" selected>Semua</option>
+              <option value="search">Pencarian</option>
+              <option value="export">Unduh Excel</option>
+              <option value="artikel">Buka artikel</option>
+              <option value="login">Login / buka aplikasi</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="usage-log-user">Pengguna</label>
+            <select id="usage-log-user" onchange="loadUsageLog(1)"><option value="">Semua pengguna</option></select>
+          </div>
+          <div class="filter-group">
+            <label for="usage-log-q">Cari</label>
+            <input type="text" id="usage-log-q" placeholder="Nama, NIP, kata kunci, atau URL..." oninput="onUsageLogSearchInput()">
+          </div>
+        </div>
+        <div class="admin-table-wrapper">
+          <table class="admin-table" id="usage-log-table">
+            <thead>
+              <tr><th>Waktu (WIB)</th><th>Pengguna</th><th>Jenis</th><th>Detail</th></tr>
+            </thead>
+            <tbody id="usage-log-tbody"><tr><td colspan="4">Memuat data...</td></tr></tbody>
+          </table>
+        </div>
+        <div class="usage-pager">
+          <button class="secondary-btn" id="usage-log-prev" onclick="changeUsageLogPage(-1)">‹ Sebelumnya</button>
+          <span id="usage-log-pageinfo" class="usage-note"></span>
+          <button class="secondary-btn" id="usage-log-next" onclick="changeUsageLogPage(1)">Berikutnya ›</button>
+        </div>
+
         <p class="usage-note">
           <strong>Definisi:</strong> Pengguna = akun login unik dengan aktivitas pada periode (admin ikut dihitung).
           Pemanfaatan = pencarian + unduh Excel + buka artikel. Tidak termasuk login dan kunjungan Beranda.
-          Angka resmi memakai "Semua pencarian"; pilihan jeda hanya pembanding. Waktu memakai WIB.
+          Angka resmi memakai "Semua pencarian"; pilihan jeda hanya pembanding. Data real-time saat halaman dimuat atau dimuat ulang; hari, minggu, dan bulan berjalan ditandai "berjalan" dan belum final. Waktu memakai WIB.
           Data tersedia sejak Juli 2026. Laporan bulanan diisi tanggal 1–5 bulan berikutnya.
         </p>
       </div>
@@ -492,7 +543,7 @@
 
   <script defer src="sidebar.js?v=20261009"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
-  <script defer src="admin-users.js?v=20261217"></script>
+  <script defer src="admin-users.js?v=20261217c"></script>
   <script>
     // Script lain `defer`: requireAuth & co. baru ada setelah DOMContentLoaded.
     document.addEventListener('DOMContentLoaded', () => {
