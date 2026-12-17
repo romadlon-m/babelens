@@ -13,6 +13,20 @@
   <script defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script defer src="auth.js?v=20261207"></script>
   <link rel="stylesheet" href="style.css?v=20261010e">
+  <style>
+    .usage-cards { display:flex; flex-wrap:wrap; gap:12px; margin:12px 0 4px; }
+    .usage-card { flex:1 1 180px; background:#fff; border:1px solid var(--border,#e2e8f0); border-radius:10px; padding:14px 16px; }
+    .usage-card--sub { flex:1 1 120px; background:var(--bg,#f8fafc); }
+    .usage-card-label { font-size:12px; color:#64748b; margin-bottom:4px; }
+    .usage-card-value { font-size:28px; font-weight:700; color:#0f172a; line-height:1.1; }
+    .usage-card--sub .usage-card-value { font-size:20px; }
+    .usage-h { font-size:15px; margin:20px 0 8px; }
+    .usage-h-row { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:20px; flex-wrap:wrap; }
+    .usage-h-row .usage-h { margin:0; }
+    .usage-h-row input { padding:6px 10px; border:1px solid var(--border,#cbd5e1); border-radius:6px; min-width:220px; }
+    .usage-note { font-size:12px; color:#64748b; margin:10px 0; }
+    #admin-usage-view .admin-table-wrapper { max-height:360px; margin-top:8px; }
+  </style>
 </head>
 <body class="admin-page" style="visibility:hidden;">
 
@@ -48,6 +62,7 @@
         <button class="admin-tab-btn" id="tab-btn-labeling" onclick="switchAdminTab('labeling')">Aktivitas Labeling</button>
         <button class="admin-tab-btn" id="tab-btn-detail" onclick="switchAdminTab('detail')">Detail Baris</button>
         <button class="admin-tab-btn" id="tab-btn-prompts" onclick="switchAdminTab('prompts')">Kelola Prompt</button>
+        <button class="admin-tab-btn" id="tab-btn-usage" onclick="switchAdminTab('usage')">Statistik Penggunaan</button>
       </div>
 
       <div id="admin-users-filters" class="admin-detail-filters">
@@ -246,6 +261,127 @@
         </div>
       </div>
 
+      <!-- Statistik Penggunaan: bahan laporan bulanan monitoring TI. Sumber: RPC
+           admin_usage_stats() (user_events). Definisi: lihat migrasi
+           20261217100000_admin_usage_stats.sql. -->
+      <div id="admin-usage-view" hidden>
+        <div class="admin-detail-filters">
+          <div class="filter-group">
+            <label for="usage-range">Rentang</label>
+            <select id="usage-range" onchange="onUsageRangeChange()">
+              <option value="last_month" selected>Bulan lalu</option>
+              <option value="this_month">Bulan ini</option>
+              <option value="7d">7 hari terakhir</option>
+              <option value="30d">30 hari terakhir</option>
+              <option value="custom">Kustom</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="usage-from">Dari</label>
+            <input type="date" id="usage-from" onchange="onUsageCustomDate()">
+          </div>
+          <div class="filter-group">
+            <label for="usage-to">Sampai</label>
+            <input type="date" id="usage-to" onchange="onUsageCustomDate()">
+          </div>
+          <div class="filter-group">
+            <label for="usage-group">Tampilan</label>
+            <select id="usage-group" onchange="loadUsageStats()">
+              <option value="day">Harian</option>
+              <option value="week">Mingguan</option>
+              <option value="month">Bulanan</option>
+              <option value="total">Total</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="usage-mode">Cara hitung pencarian</label>
+            <select id="usage-mode" onchange="loadUsageStats()">
+              <option value="all" selected>Semua pencarian (resmi)</option>
+              <option value="5m">Jeda &gt; 5 menit</option>
+              <option value="30m">Jeda &gt; 30 menit</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="usage-fitur">Fitur</label>
+            <select id="usage-fitur" onchange="loadUsageStats()">
+              <option value="all" selected>Semua fitur</option>
+              <option value="search">Pencarian</option>
+              <option value="export">Unduh Excel</option>
+              <option value="artikel">Buka artikel</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label for="usage-role">Peran</label>
+            <select id="usage-role" onchange="loadUsageStats()">
+              <option value="all" selected>Semua (admin ikut)</option>
+              <option value="nonadmin">Non-admin</option>
+              <option value="admin">Admin</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="usage-status" class="usage-note"></div>
+
+        <div class="usage-cards">
+          <div class="usage-card"><div class="usage-card-label">Jumlah Pengguna</div><div class="usage-card-value" id="usage-pengguna">-</div></div>
+          <div class="usage-card"><div class="usage-card-label">Jumlah Pemanfaatan</div><div class="usage-card-value" id="usage-pemanfaatan">-</div></div>
+          <div class="usage-card usage-card--sub"><div class="usage-card-label">Pencarian</div><div class="usage-card-value" id="usage-pencarian">-</div></div>
+          <div class="usage-card usage-card--sub"><div class="usage-card-label">Unduh Excel</div><div class="usage-card-value" id="usage-unduh">-</div></div>
+          <div class="usage-card usage-card--sub"><div class="usage-card-label">Buka Artikel</div><div class="usage-card-value" id="usage-artikel">-</div></div>
+        </div>
+
+        <h3 class="usage-h">Tren bulanan <span id="usage-trend-year"></span></h3>
+        <div id="usage-trend-chart" style="width:100%;height:300px;"></div>
+
+        <div class="usage-h-row">
+          <h3 class="usage-h">Per periode</h3>
+          <button class="primary-btn" id="usage-export-btn" onclick="exportUsageToExcel()">⬇️ Unduh Excel</button>
+        </div>
+        <div class="admin-table-wrapper">
+          <table class="admin-table" id="usage-period-table">
+            <thead>
+              <tr>
+                <th data-sort="period">Periode</th>
+                <th data-sort="pengguna">Pengguna</th>
+                <th data-sort="pemanfaatan">Pemanfaatan</th>
+                <th data-sort="pencarian">Pencarian</th>
+                <th data-sort="unduh">Unduh Excel</th>
+                <th data-sort="artikel">Buka Artikel</th>
+              </tr>
+            </thead>
+            <tbody id="usage-period-tbody"><tr><td colspan="6">Memuat data...</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="usage-h-row">
+          <h3 class="usage-h">Per pengguna</h3>
+          <input type="text" id="usage-user-search" placeholder="Cari nama atau NIP..." oninput="renderUsageUsers()">
+        </div>
+        <div class="admin-table-wrapper">
+          <table class="admin-table" id="usage-user-table">
+            <thead>
+              <tr>
+                <th data-sort="nama">Nama</th>
+                <th data-sort="nip">NIP</th>
+                <th data-sort="pencarian">Pencarian</th>
+                <th data-sort="unduh">Unduh Excel</th>
+                <th data-sort="artikel">Buka Artikel</th>
+                <th data-sort="pemanfaatan">Total</th>
+                <th data-sort="last_at">Aktivitas Terakhir</th>
+              </tr>
+            </thead>
+            <tbody id="usage-user-tbody"><tr><td colspan="7">Memuat data...</td></tr></tbody>
+          </table>
+        </div>
+
+        <p class="usage-note">
+          <strong>Definisi:</strong> Pengguna = akun login unik dengan aktivitas pada periode (admin ikut dihitung).
+          Pemanfaatan = pencarian + unduh Excel + buka artikel. Tidak termasuk login dan kunjungan Beranda.
+          Angka resmi memakai "Semua pencarian"; pilihan jeda hanya pembanding. Waktu memakai WIB.
+          Data tersedia sejak Juli 2026. Laporan bulanan diisi tanggal 1–5 bulan berikutnya.
+        </p>
+      </div>
+
       <!-- Kelola Prompt: view/edit the 3 labeling prompts (label_prompts table).
            "Simpan" always creates a new version (see admin_update_label_prompt()
            migration) rather than editing the active row in place, so past
@@ -355,7 +491,8 @@
   </div>
 
   <script defer src="sidebar.js?v=20261009"></script>
-  <script defer src="admin-users.js?v=20261004b"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
+  <script defer src="admin-users.js?v=20261217"></script>
   <script>
     // Script lain `defer`: requireAuth & co. baru ada setelah DOMContentLoaded.
     document.addEventListener('DOMContentLoaded', () => {
