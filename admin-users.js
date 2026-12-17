@@ -1116,7 +1116,10 @@ const usageState = {
   inited: false,
   periodSort: { col: 'period', dir: 'asc' },
   userSort: { col: 'pemanfaatan', dir: 'desc' },
-  reqSeq: 0
+  reqSeq: 0,
+  chartSeq: 0,
+  chartMode: 'trend',
+  dayCache: null
 };
 
 function usageYmd(d) {
@@ -1245,35 +1248,96 @@ function renderUsage() {
   document.getElementById('usage-pencarian').textContent = fmtNum(d.summary.pencarian);
   document.getElementById('usage-unduh').textContent = fmtNum(d.summary.unduh);
   document.getElementById('usage-artikel').textContent = fmtNum(d.summary.artikel);
-  renderUsageTrend();
+  renderUsageChart();
   renderUsagePeriods();
   renderUsageUsers();
 }
 
-function renderUsageTrend() {
+function setUsageChartMode(mode) {
+  usageState.chartMode = mode;
+  document.getElementById('usage-chart-btn-trend').classList.toggle('active', mode === 'trend');
+  document.getElementById('usage-chart-btn-range').classList.toggle('active', mode === 'range');
+  renderUsageChart();
+}
+
+// Saat Tampilan = Total, grafik "sesuai rentang" jatuh ke harian: ambil seri harian
+// untuk rentang/filter yang sama (satu panggilan RPC, di-cache per kombinasi filter).
+async function usageDayPeriods() {
+  const p = usageState.params;
+  const key = JSON.stringify({ ...p, p_group: 'day' });
+  if (usageState.dayCache && usageState.dayCache.key === key) return usageState.dayCache.periods;
+  const { data, error } = await window.db.rpc('admin_usage_stats', { ...p, p_group: 'day' });
+  if (error) throw error;
+  usageState.dayCache = { key, periods: data.periods || [] };
+  return usageState.dayCache.periods;
+}
+
+function usageShortLabel(period, group) {
+  if (group === 'day') return new Date(period + 'T12:00:00').toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+  if (group === 'month') return new Date(period + '-01T12:00:00').toLocaleDateString('id-ID', { month: 'short', year: '2-digit' });
+  return usagePeriodLabel(period, group);
+}
+
+async function renderUsageChart() {
   const el = document.getElementById('usage-trend-chart');
-  const trend = (usageState.data && usageState.data.trend) || [];
-  const year = trend.length ? trend[0].bulan.slice(0, 4) : '';
-  document.getElementById('usage-trend-year').textContent = year + (trend.some(t => t.bulan === usageYmd(new Date()).slice(0, 7)) ? ' · batang putus-putus = bulan berjalan (belum final)' : '');
+  const note = document.getElementById('usage-chart-note');
+  const titleEl = document.getElementById('usage-chart-title');
+  const subEl = document.getElementById('usage-trend-year');
   if (!window.echarts) { el.textContent = 'Grafik tidak dapat dimuat.'; return; }
+  const mode = usageState.chartMode || 'trend';
+  const nowMonth = usageYmd(new Date()).slice(0, 7);
+  let labels = [], mem = [], pen = [], current = [];
+
+  if (mode === 'trend') {
+    const trend = (usageState.data && usageState.data.trend) || [];
+    const year = trend.length ? trend[0].bulan.slice(0, 4) : '';
+    titleEl.textContent = 'Tren bulanan ' + year;
+    subEl.textContent = trend.some(t => t.bulan === nowMonth) ? '· batang putus-putus = bulan berjalan (belum final)' : '';
+    note.textContent = 'Data log tersedia sejak Juli 2026. Pengguna dihitung unik per bulan.';
+    labels = trend.map(t => new Date(t.bulan + '-01T12:00:00').toLocaleDateString('id-ID', { month: 'short' }) + (t.bulan === nowMonth ? '\n(berjalan)' : ''));
+    mem = trend.map(t => t.pemanfaatan);
+    pen = trend.map(t => t.pengguna);
+    current = trend.map(t => t.bulan === nowMonth);
+  } else {
+    const p = usageState.params;
+    if (!p) return;
+    const seq = ++usageState.chartSeq;
+    let group = p.p_group, periods = usageState.data.periods;
+    if (group === 'total') {
+      group = 'day';
+      try { periods = await usageDayPeriods(); }
+      catch (err) { note.textContent = 'Gagal memuat grafik harian: ' + (err.message || err); return; }
+      if (seq !== usageState.chartSeq) return;
+    }
+    const rows = usageBuildPeriods(periods, group);
+    const unit = { day: 'hari', week: 'minggu', month: 'bulan' }[group];
+    titleEl.textContent = `Per ${unit}`;
+    subEl.textContent = `· ${formatReportDate(p.p_from + 'T12:00:00')} – ${formatReportDate(p.p_to + 'T12:00:00')}` +
+      (p.p_group === 'total' ? ' (Tampilan Total ditampilkan per hari)' : '') +
+      (rows.some(r => r.berjalan) ? ' · batang putus-putus = periode berjalan (belum final)' : '');
+    note.textContent = 'Pengguna dihitung unik per periode, jadi tidak bisa dijumlahkan antar periode.';
+    labels = rows.map(r => usageShortLabel(r.period, group));
+    mem = rows.map(r => r.pemanfaatan);
+    pen = rows.map(r => r.pengguna);
+    current = rows.map(r => r.berjalan);
+  }
+
   const chart = echarts.getInstanceByDom(el) || echarts.init(el);
-  const nowKey = usageYmd(new Date()).slice(0, 7);
-  const bulan = trend.map(t => new Date(t.bulan + '-01T12:00:00').toLocaleDateString('id-ID', { month: 'short' }) + (t.bulan === nowKey ? '\n(berjalan)' : ''));
   chart.setOption({
     tooltip: { trigger: 'axis' },
     legend: { data: ['Pemanfaatan', 'Pengguna'] },
-    grid: { left: 48, right: 48, top: 40, bottom: 28 },
-    xAxis: { type: 'category', data: bulan },
+    grid: { left: 48, right: 48, top: 40, bottom: 36 },
+    xAxis: { type: 'category', data: labels },
     yAxis: [
       { type: 'value', name: 'Pemanfaatan', minInterval: 1 },
       { type: 'value', name: 'Pengguna', minInterval: 1, splitLine: { show: false } }
     ],
     series: [
       { name: 'Pemanfaatan', type: 'bar', itemStyle: { color: '#2563eb' },
-        data: trend.map(t => t.bulan === nowKey
-          ? { value: t.pemanfaatan, itemStyle: { color: '#bfdbfe', borderColor: '#2563eb', borderType: 'dashed', borderWidth: 1.5 } }
-          : t.pemanfaatan) },
-      { name: 'Pengguna', type: 'line', yAxisIndex: 1, data: trend.map(t => t.pengguna), itemStyle: { color: '#f59e0b' } }
+        data: mem.map((v, i) => current[i]
+          ? { value: v, itemStyle: { color: '#bfdbfe', borderColor: '#2563eb', borderType: 'dashed', borderWidth: 1.5 } }
+          : v) },
+      { name: 'Pengguna', type: 'line', yAxisIndex: 1, data: pen, itemStyle: { color: '#f59e0b' } }
     ]
   }, true);
   chart.resize();
@@ -1310,12 +1374,13 @@ function usageMondayOf(ymd) {
 
 // Semua periode pada rentang (termasuk yang kosong = 0), sampai hari ini saja,
 // ditandai `berjalan` bila periode itu memuat hari ini (belum final).
-function usageBuildPeriods() {
-  const d = usageState.data, p = usageState.params;
-  if (!d || !p) return [];
+function usageBuildPeriods(periods, groupOverride) {
+  const d = usageState.data, base = usageState.params;
+  if (!d || !base) return [];
+  const p = groupOverride ? { ...base, p_group: groupOverride } : base;
   const today = usageYmd(new Date());
   const byKey = {};
-  (d.periods || []).forEach(r => { byKey[r.period] = r; });
+  (periods || d.periods || []).forEach(r => { byKey[r.period] = r; });
   const keys = [];
   if (p.p_group === 'total') {
     keys.push('total');
